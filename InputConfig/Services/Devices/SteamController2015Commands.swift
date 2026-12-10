@@ -26,6 +26,7 @@ enum SteamController2015Commands {
                                               0x30, 0x18, 0x00])
     /// 0x87 length 3: IMU mode (48) = raw accelerometer (0x08) | raw gyro (0x10).
     static let enableIMU = padded([0x87, 0x03, 0x30, 0x18, 0x00])
+    static let disableIMU = padded([0x87, 0x03, 0x30, 0x00, 0x00])
     /// 0x85 ID_SET_DEFAULT_DIGITAL_MAPPINGS: lizard mode's keys back.
     static let defaultDigitalMappings = padded([0x85])
     /// 0x8E ID_LOAD_DEFAULT_SETTINGS: the trackpad mouse back.

@@ -139,6 +139,31 @@ struct SteamControllerState: Equatable {
     var connected: Bool = false
 }
 
+struct SteamControllerMotionSample {
+    typealias Vector = (x: Int16, y: Int16, z: Int16)
+    var gyro: Vector?
+    var acceleration: Vector?
+
+    /// Convert either transport's raw counts to the DirectIMU controller
+    /// frame (X right, Y forward, Z up). This model's gyro Y is reversed
+    /// relative to its accelerometer Y.
+    var channels: [MotionChannel: Float] {
+        var result: [MotionChannel: Float] = [:]
+        if let gyro {
+            let scale: Float = (2000 / 32768) * .pi / 180
+            result[.gyroX] = Float(gyro.x) * scale
+            result[.gyroY] = -Float(gyro.y) * scale
+            result[.gyroZ] = Float(gyro.z) * scale
+        }
+        if let acceleration {
+            result[.accelX] = Float(acceleration.x) / 16384
+            result[.accelY] = Float(acceleration.y) / 16384
+            result[.accelZ] = Float(acceleration.z) / 16384
+        }
+        return result
+    }
+}
+
 /// Feeds the original Steam Controller slot from the USB/dongle helper
 /// or the in-app Bluetooth reader.
 final class SteamControllerService: @unchecked Sendable {
@@ -233,18 +258,24 @@ final class SteamControllerService: @unchecked Sendable {
         return lizardOffWanted
     }
 
-    func updateBluetooth(_ snapshot: SteamControllerBluetoothReports.Snapshot?) {
+    func updateBluetooth(_ snapshot: SteamControllerBluetoothReports.Snapshot?,
+                         motion: SteamControllerMotionSample? = nil) {
         lock.lock()
         let previous = bluetooth
         bluetooth = snapshot
         // Keep the existing single slot. The helper keeps priority while
         // its controller is attached, including when a second pad uses BLE.
         let active = !state.connected
+        let connectionChanged = (previous == nil) != (snapshot == nil)
+        if active {
+            if connectionChanged { resetMotion() }
+            if let motion, snapshot != nil { imuMotion = imu.processMotion(motion.channels) }
+        }
         lock.unlock()
         if active, snapshot != previous, snapshot?.state.connected == true {
             DirectPadActivity.shared.noteChange(ObjectIdentifier(self))
         }
-        if (previous == nil) != (snapshot == nil) { announceConnectionIfChanged() }
+        if connectionChanged { announceConnectionIfChanged() }
     }
     /// What the helper wrote that has no newline yet. Guarded by `lock`:
     /// the readability handler of one launch can still be running when the
@@ -322,7 +353,7 @@ final class SteamControllerService: @unchecked Sendable {
     fileprivate func markHelperDisconnected() {
         lock.lock()
         if state.connected {
-            state = SteamControllerState(); imuMotion = [:]; imu.reset(); lastStick = (0, 0); lastLeftPad = (0, 0)
+            resetHelperState()
         }
         lock.unlock()
         announceConnectionIfChanged()
@@ -473,7 +504,7 @@ final class SteamControllerService: @unchecked Sendable {
         process = nil
         pipeOut = nil
         pipeIn = nil
-        state = SteamControllerState(); imuMotion = [:]; imu.reset(); lastStick = (0, 0); lastLeftPad = (0, 0)
+        resetHelperState()
         lock.unlock()
         announceConnectionIfChanged()
 
@@ -558,7 +589,7 @@ final class SteamControllerService: @unchecked Sendable {
         // Bench calls it first to be safe), it wiped a real controller's
         // state and showed it disconnected until the next report.
         if isSimulating {
-            state = SteamControllerState(); imuMotion = [:]; imu.reset(); lastStick = (0, 0); lastLeftPad = (0, 0)
+            resetHelperState()
             isSimulating = false
         }
         lock.unlock()
@@ -612,10 +643,7 @@ final class SteamControllerService: @unchecked Sendable {
         // nothing stays held when the controller powers off mid-press.
         if line == "W 0" || line == "W 1" {
             lock.lock()
-            state = SteamControllerState(); imuMotion = [:]; imu.forgetGravity(); lastStick = (0, 0); lastLeftPad = (0, 0)
-            state.connected = (line == "W 1")
-            lastStick = (0, 0)
-            lastLeftPad = (0, 0)
+            resetHelperState(connected: line == "W 1", preserveBias: true)
             // Off: the bench read the old flag as a controller streaming.
             if line == "W 0" { _diagnostics.firstStateLineReceived = false }
             lock.unlock()
@@ -624,11 +652,9 @@ final class SteamControllerService: @unchecked Sendable {
         // The device went away (unplugged, dongle removed).
         if line == "D" {
             lock.lock()
-            state = SteamControllerState(); imuMotion = [:]; imu.reset(); lastStick = (0, 0); lastLeftPad = (0, 0)
+            resetHelperState()
             _diagnostics.firstStateLineReceived = false
             _diagnostics.readyHandshakeReceived = false
-            lastStick = (0, 0)
-            lastLeftPad = (0, 0)
             lock.unlock()
             return
         }
@@ -672,6 +698,7 @@ final class SteamControllerService: @unchecked Sendable {
         }
 
         lock.lock()
+        if !state.connected, bluetooth != nil { resetMotion() }
         // Buttons, sticks, pads and triggers, not the IMU: it changes every
         // sample, and a controller lying still lets the engine's poll rest.
         let moved = state.buttons != buttonsHex || state.leftX != lx || state.leftY != ly
@@ -706,26 +733,13 @@ final class SteamControllerService: @unchecked Sendable {
         managerOpenFailures = 0
         sawStateThisLaunch = true
         _diagnostics.firstStateLineReceived = true
+        // The helper's fixed reports have zero motion bytes until enabled.
+        if ax != 0 || ay != 0 || az != 0 {
+            let sample = SteamControllerMotionSample(gyro: (gx, gy, gz), acceleration: (ax, ay, az))
+            imuMotion = imu.processMotion(sample.channels)
+        }
         lock.unlock()
         if moved { DirectPadActivity.shared.noteChange(ObjectIdentifier(self)) }
-
-        // The IMU, once the helper has turned it on (its bytes are zero
-        // until then): gyro at 2000 degrees per second full scale, the
-        // accelerometer at 2 g, as SDL reads this controller, in the frame
-        // the shared IMU code expects (X right, Y away, Z up). This model's
-        // gyro Y runs the other way from its accelerometer Y (SDL turns the
-        // accelerometer's around and not the gyro's, where it turns both on
-        // the 2026 model), so it is turned around here to match.
-        if ax != 0 || ay != 0 || az != 0 {
-            let gyroScale: Float = (2000 / 32768) * .pi / 180
-            let processed = imu.processMotion([
-                .gyroX: Float(gx) * gyroScale, .gyroY: -Float(gy) * gyroScale, .gyroZ: Float(gz) * gyroScale,
-                .accelX: Float(ax) / 16384, .accelY: Float(ay) / 16384, .accelZ: Float(az) / 16384,
-            ])
-            lock.lock()
-            imuMotion = processed
-            lock.unlock()
-        }
     }
 
     /// The controller's motion, gyro and accelerometer, in the app's
@@ -735,7 +749,28 @@ final class SteamControllerService: @unchecked Sendable {
 
     var motion: [MotionChannel: Float] {
         lock.lock(); defer { lock.unlock() }
-        return state.connected ? imuMotion : [:]
+        return imuMotion
+    }
+
+    /// Call with the service lock held. If BLE owns the slot, an idle
+    /// helper disconnect leaves its motion and calibration alone.
+    private func resetHelperState(connected: Bool = false, preserveBias: Bool = false) {
+        if state.connected || connected || bluetooth == nil {
+            if preserveBias, bluetooth == nil {
+                imuMotion = [:]
+                imu.forgetGravity()
+            } else {
+                resetMotion()
+            }
+        }
+        state = SteamControllerState(connected: connected)
+        lastStick = (0, 0)
+        lastLeftPad = (0, 0)
+    }
+
+    private func resetMotion() {
+        imuMotion = [:]
+        imu.reset()
     }
 
     /// True once the controller's IMU has reported.

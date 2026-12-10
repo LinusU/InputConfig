@@ -893,7 +893,7 @@ enum HelpGuideLibrary {
             ]),
             HelpSection(heading: "The Steam Controllers (experimental)", blocks: [
                 .paragraph("The 2026 Steam Controller's gyro is read directly. Gyro X and Gyro Y follow the turn by rate rather than from gravity, so over a long session the pointer can drift a little. The rest bias is learned while the controller lies still, and Center Pointer or a re-zero puts the neutral back. Gyro Z follows a turn about the real vertical, as on PlayStation controllers. On the Steam Controller, keep Center Pointer on a button for the occasional drift."),
-                .paragraph("The 2015 Steam Controller's gyro is read the same way, through the helper that reads the controller (experimental).")
+                .paragraph("The 2015 Steam Controller's gyro also supports Motion rows over USB, the dongle, and Bluetooth LE (experimental).")
             ]),
             HelpSection(heading: "The short version", blocks: [
                 .list([
@@ -2791,7 +2791,7 @@ enum HelpGuideLibrary {
                     "**USB and dongle.** A helper inside the app opens the controller without seizing it, switches lizard mode off, and repeats the command every 800 milliseconds while a preset runs.",
                     "**Buttons.** All twenty-two bind, including the two grip buttons on the back, along with the stick, both trackpads and the analog triggers.",
                     "**Axes.** 0 and 1 are the stick, 2 and 3 the right trackpad, 4 and 5 the triggers, and 6 and 7 the left trackpad while a finger is on it.",
-                    "**Gyro.** Read through the helper, with the accelerometer (experimental).",
+                    "**Gyro and accelerometer.** Available over USB, the dongle, and Bluetooth LE (experimental).",
                     "**Bluetooth LE.** With the Bluetooth LE firmware installed, connect the controller in macOS Bluetooth settings, quit Steam, then enable Original Steam Controller over Bluetooth in InputConfig’s Devices settings.",
                     "**Dongle.** It is USB-A, so a MacBook with only USB-C ports needs an adapter.",
                     "**Built-in preset.** The [Steam Controller](https://inputconfig.com/presets/built-in/steam-controller) preset puts the pointer on the right trackpad, clicks on the triggers and on a right trackpad press, Return, Escape, Tab and Space on A, B, X and Y, and Shift and Option on the grips."
@@ -2832,7 +2832,7 @@ enum HelpGuideLibrary {
                     HelpQuestion(question: "Does the new 2026 Steam Controller work with InputConfig?", answer: "It works as an experimental feature: on a USB cable, over Bluetooth, or through the Steam Controller Puck. Every button, the four back buttons, both trackpads, the gyro, rumble and the battery level work. Quit Steam first, since Steam takes the controller over while it runs."),
                     HelpQuestion(question: "How do I turn off lizard mode on a Mac?", answer: "Run Steam, which takes the controller over while it is open, or quit Steam and start an InputConfig preset. InputConfig turns lizard mode off while the preset runs. It repeats the command every 800 milliseconds on the original over USB or the dongle, and every 2 seconds on the 2026 model."),
                     HelpQuestion(question: "Wired or with the dongle?", answer: "Both, for either model. The original reads on a USB cable or through Valve's wireless USB-A dongle. For the original over Bluetooth LE, connect it in macOS Bluetooth settings and enable Original Steam Controller over Bluetooth in InputConfig’s Devices settings. The 2026 model, an experimental feature, reads on a USB-C cable, over Bluetooth, or through the Steam Controller Puck."),
-                    HelpQuestion(question: "Does the gyro work?", answer: "On both models, as part of their experimental support: Motion rows read it. The original's gyro comes through the USB and dongle helper."),
+                    HelpQuestion(question: "Does the gyro work?", answer: "On both models, as part of their experimental support: Motion rows read it. The original's gyro works over USB, the dongle, and Bluetooth LE."),
                     HelpQuestion(question: "Do the back buttons work on a Mac?", answer: "The original's two grip buttons and the 2026 model's L4, R4, L5 and R5 (experimental) are separate inputs, so each can be any key, click or macro. Quit Steam first, or it takes the controller back."),
                     HelpQuestion(question: "Is the Steam Deck supported?", answer: "No.")
                 ])

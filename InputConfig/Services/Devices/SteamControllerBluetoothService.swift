@@ -20,12 +20,16 @@ struct SteamControllerBluetoothReports {
 
     var snapshot: Snapshot { Snapshot(state: state, stick: stick, leftPad: leftPad) }
 
+    private(set) var motion = SteamControllerMotionSample()
+    private(set) var hasMotionUpdate = false
+
     private var fragments = Data()
     private var nextSequence: UInt8 = 0
 
     /// Returns true for a complete input update. Status and heartbeat packets
     /// leave the last input intact, as do missing or malformed fragments.
     mutating func receive(_ notification: Data) -> Bool {
+        hasMotionUpdate = false
         guard let header = notification.first, notification.count >= 2,
               notification.count <= 19, header & 0xB0 == 0x80 else {
             nextSequence = 0
@@ -47,13 +51,15 @@ struct SteamControllerBluetoothReports {
         guard last, fragments.count >= 2 else { return false }
 
         let flags = word(at: 0)
-        guard flags & 0x000F == 0x04, flags & 0x03B0 != 0 else { return false }
+        guard flags & 0x000F == 0x04, flags & 0x0FB0 != 0 else { return false }
         let hasButtons = flags & 0x0010 != 0
         let hasTriggers = flags & 0x0020 != 0
         let hasExtraButtons = flags & 0x0040 != 0
         let hasStick = flags & 0x0080 != 0
         let hasLeftPad = flags & 0x0100 != 0
         let hasRightPad = flags & 0x0200 != 0
+        let hasAcceleration = flags & 0x0400 != 0
+        let hasGyro = flags & 0x0800 != 0
         var length = 2
         if hasButtons { length += 3 }
         if hasTriggers { length += 2 }
@@ -61,6 +67,8 @@ struct SteamControllerBluetoothReports {
         if hasStick { length += 4 }
         if hasLeftPad { length += 4 }
         if hasRightPad { length += 4 }
+        if hasAcceleration { length += 6 }
+        if hasGyro { length += 6 }
         guard fragments.count >= length else { return false }
 
         var offset = 2
@@ -86,7 +94,18 @@ struct SteamControllerBluetoothReports {
         }
         if hasRightPad {
             (state.rightX, state.rightY) = position(at: offset)
+            offset += 4
         }
+        // The firmware can send the two sensor chunks separately. Keep the
+        // latest companion sample for gravity removal and yaw projection.
+        if hasAcceleration {
+            motion.acceleration = vector(at: offset)
+            offset += 6
+        }
+        if hasGyro {
+            motion.gyro = vector(at: offset)
+        }
+        hasMotionUpdate = hasAcceleration || hasGyro
         if state.buttons & SteamControllerButton.leftPadTouch.hardwareMask != 0 {
             (state.leftX, state.leftY) = leftPad
         } else {
@@ -106,6 +125,11 @@ struct SteamControllerBluetoothReports {
 
     private func position(at offset: Int) -> (Int16, Int16) {
         (Int16(bitPattern: word(at: offset)), Int16(bitPattern: word(at: offset + 2)))
+    }
+
+    private func vector(at offset: Int) -> SteamControllerMotionSample.Vector {
+        let (x, y) = position(at: offset)
+        return (x, y, Int16(bitPattern: word(at: offset + 4)))
     }
 }
 
@@ -129,6 +153,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
     private var reports = SteamControllerBluetoothReports()
     private var enabled = false
     private var lizardOff = false
+    private var imuEnabled = false
     private var pendingWrites = 0
     private var receivedNotification = false
 
@@ -142,6 +167,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
             if input?.isNotifying == true {
                 SteamControllerService.shared.updateBluetooth(reports.snapshot)
                 updateLizardMode()
+                setIMUEnabled(true)
             } else if let central {
                 centralManagerDidUpdateState(central)
             } else {
@@ -152,6 +178,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
             discoveryTimer = nil
             SteamControllerService.shared.updateBluetooth(nil)
             updateLizardMode()
+            setIMUEnabled(false)
             if pendingWrites == 0 { disconnect() }
         }
     }
@@ -189,6 +216,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
         input = nil
         command = nil
         lizardOff = false
+        imuEnabled = false
         pendingWrites = 0
         receivedNotification = false
         reports = SteamControllerBluetoothReports()
@@ -214,6 +242,16 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
         controller.writeValue(Data([0xC0, mappings[0], mappings[1]]), for: command, type: .withResponse)
         controller.writeValue(Data([0xC0, 0x87, 0x03, 0x08, off ? 0x07 : 0x00, 0x00]),
                               for: command, type: .withResponse)
+    }
+
+    private func setIMUEnabled(_ enabled: Bool) {
+        guard let controller, let command, input?.isNotifying == true, enabled != imuEnabled else { return }
+        imuEnabled = enabled
+        let report = enabled ? SteamController2015Commands.enableIMU : SteamController2015Commands.disableIMU
+        var packet = Data([0xC0])
+        packet.append(contentsOf: report.prefix(2 + Int(report[1])))
+        pendingWrites += 1
+        controller.writeValue(packet, for: command, type: .withResponse)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -275,6 +313,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
         }
         SteamControllerService.shared.updateBluetooth(reports.snapshot)
         updateLizardMode()
+        setIMUEnabled(true)
         ActivityLog.shared.info(Self.log, "Subscribed to input reports.")
     }
 
@@ -289,10 +328,18 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
         #if DEBUG
         let first = !reports.state.connected
         let previousButtons = reports.state.buttons
+        let hadAcceleration = reports.motion.acceleration != nil
+        let hadGyro = reports.motion.gyro != nil
         #endif
         guard reports.receive(value) else { return }
-        SteamControllerService.shared.updateBluetooth(reports.snapshot)
+        SteamControllerService.shared.updateBluetooth(reports.snapshot, motion: reports.hasMotionUpdate ? reports.motion : nil)
         #if DEBUG
+        if !hadAcceleration, let sample = reports.motion.acceleration {
+            ActivityLog.shared.info(Self.log, "First accelerometer sample [\(sample.x), \(sample.y), \(sample.z)]")
+        }
+        if !hadGyro, let sample = reports.motion.gyro {
+            ActivityLog.shared.info(Self.log, "First gyro sample [\(sample.x), \(sample.y), \(sample.z)]")
+        }
         if first || previousButtons != reports.state.buttons {
             let buttons = SteamControllerButton.allCases.filter { reports.state.buttons & $0.hardwareMask != 0 }
             let names = buttons.map(\.displayName).joined(separator: ", ")
@@ -305,7 +352,7 @@ final class SteamControllerBluetoothService: NSObject, @preconcurrency CBCentral
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === controller, characteristic === command, pendingWrites > 0 else { return }
         pendingWrites -= 1
-        if let error { ActivityLog.shared.warning(Self.log, "Lizard mode command failed: \(error.localizedDescription)") }
+        if let error { ActivityLog.shared.warning(Self.log, "Controller command failed: \(error.localizedDescription)") }
         if !enabled && pendingWrites == 0 { disconnect() }
     }
 }

@@ -4658,6 +4658,35 @@ final class TestBenchService: ObservableObject {
         record("Steam Controller BLE", "Fragmented input and malformed reports",
                pass: rejected && complete && controls && truncated,
                detail: "Fragment order, independent stick and pad coordinates, and atomic updates on truncated input.")
+
+        var motion = SteamControllerBluetoothReports()
+        let accelOnly = motion.receive(Data([0xC0, 0x04, 0x04, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x40]))
+            && motion.hasMotionUpdate && motion.motion.acceleration.map { $0 == (-16384, 0, 16384) } == true && motion.motion.gyro == nil
+        let gyroOnly = motion.receive(Data([0xC0, 0x04, 0x08, 0x00, 0x00, 0x00, 0x40, 0xFF, 0xFF]))
+            && motion.hasMotionUpdate && motion.motion.gyro.map { $0 == (0, 16384, -1) } == true && motion.motion.acceleration.map { $0 == (-16384, 0, 16384) } == true
+        let digitalOnly = motion.receive(Data([0xC0, 0x14, 0x00, 0x80, 0x00, 0x00]))
+            && !motion.hasMotionUpdate && motion.state.buttons == SteamControllerButton.a.hardwareMask
+        let channels = motion.motion.channels
+        let scaled = channels[.accelX] == -1 && channels[.accelZ] == 1
+            && abs((channels[.gyroY] ?? 0) + (1000 * Float.pi / 180)) < 0.001
+        record("Steam Controller BLE", "Independent gyro and accelerometer reports",
+               pass: accelOnly && gyroOnly && digitalOnly && scaled,
+               detail: "Motion-only reports preserve the other sensor; button-only reports do not advance motion.")
+
+        // Button, right pad, accelerometer and gyro chunks fill two BLE
+        // notifications. The split falls inside the second gyro axis.
+        let mixedStart = Data([0x80, 0x14, 0x0E, 0x80, 0x00, 0x10,
+                               0x01, 0x00, 0xFF, 0xFF, 0x00, 0x10, 0x00, 0x00, 0x00, 0x40,
+                               0x34, 0x12, 0x78])
+        let mixedEnd = Data([0xC1, 0x56, 0xFD, 0xFF])
+        let mixed = !motion.receive(mixedStart) && !motion.hasMotionUpdate && motion.receive(mixedEnd)
+            && motion.hasMotionUpdate && motion.motion.acceleration.map { $0 == (4096, 0, 16384) } == true
+            && motion.motion.gyro.map { $0 == (0x1234, 0x5678, -3) } == true && motion.state.rightY == -1
+        let shortMotion = !motion.receive(Data([0xC0, 0x14, 0x08, 0, 0, 0, 1, 0]))
+            && !motion.hasMotionUpdate && motion.state.buttons == (0x10_00_80)
+            && motion.motion.gyro.map { $0 == (0x1234, 0x5678, -3) } == true
+        record("Steam Controller BLE", "Fragmented motion and truncated sensor reports",
+               pass: mixed && shortMotion, detail: "Both motion chunks decode after reassembly; a truncated chunk preserves the last state.")
     }
 
     /// Pass 1 of the Steam Controller test: start the helper and report

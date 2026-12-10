@@ -3953,7 +3953,7 @@ class GameControllerService: ObservableObject {
             // it lies flat.
             samples.append((slot, gx, gy, turnRate(controller, gx: gx, gy: gy, gz: gz, motion: motion)))
         }
-        // The 2015 Steam Controller's gyro, through its helper, scans too.
+        // The 2015 Steam Controller's gyro scans too.
         if let slot = steamControllerSlot, !isIgnored(slot: slot) {
             let m = SteamControllerService.shared.imu.freshMotion(SteamControllerService.shared.motion)
             if !m.isEmpty { samples.append((slot, m[.gyroX] ?? 0, m[.gyroY] ?? 0, m[.gyroZ] ?? 0)) }
@@ -4670,7 +4670,7 @@ class GameControllerService: ObservableObject {
         // SteamControllerService for its synthesized ControllerState.
         if let steamIndex = steamControllerSlot, index == steamIndex {
             var state = SteamControllerService.shared.makeControllerState()
-            // Its IMU, read through the helper: the rate for display, the
+            // Its IMU supplies the rate for display and the
             // turn since the last read for the engine (0 on a poll with no
             // new report, as for the 2026 model).
             // A stalled link reads as rest, not as the last turn.
@@ -6370,7 +6370,7 @@ class GameControllerService: ObservableObject {
                 buttonCount: 22,
                 // Stick 0 and 1, right pad 2 and 3, triggers 4 and 5, left
                 // pad 6 and 7. Its gyro and accelerometer reach the engine
-                // once the helper has turned them on and they report. Its
+                // once the sensors start reporting. Its
                 // two trackpads feed the touch surfaces, so it is a touch
                 // source like the 2026 model.
                 axisCount: 8,
